@@ -122,3 +122,21 @@ def delete_movie(movie_id):
     )
 
     return movie
+
+
+def validate_movies():
+    updated_count = 0
+
+    for movie in list_movies():
+        year = movie.get("year")
+
+        # Movies released before 2000 are classics
+        should_be_classic = year is not None and year < 2000
+
+        # Only update records that need to change
+        if movie.get("isClassic", False) != should_be_classic:
+            movie["isClassic"] = should_be_classic
+            update_movie(movie)
+            updated_count += 1
+
+    return updated_count

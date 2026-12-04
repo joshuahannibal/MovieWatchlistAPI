@@ -6,13 +6,17 @@ import uuid
 import logging
 import hmac
 
+from datetime import datetime, timezone
+
 from azure.core.exceptions import AzureError, ResourceNotFoundError
+
 from repository import (
     create_movie,
     list_movies,
     get_movie,
     update_movie,
-    delete_movie
+    delete_movie,
+    validate_movies
 )
 
 app = func.FunctionApp(
@@ -193,3 +197,37 @@ def movie_item(req: func.HttpRequest) -> func.HttpResponse:
     except AzureError:
         logging.exception("Movie item storage operation failed")
         return response({"error": "Storage operation failed"}, 500)
+
+
+@app.route(
+    route="movies/validate",
+    methods=["PATCH"]
+)
+def movies_validate(req: func.HttpRequest) -> func.HttpResponse:
+
+    if not authorized(req):
+        logging.warning("Unauthorized batch validation request")
+        return response({"error": "Unauthorized"}, 401)
+
+    try:
+        updated_count = validate_movies()
+
+        timestamp = datetime.now(timezone.utc).isoformat(
+            timespec="seconds"
+        ).replace("+00:00", "Z")
+
+        logging.info(
+            "Batch validation completed. Updated %s movies",
+            updated_count
+        )
+
+        return response({
+            "updatedCount": updated_count,
+            "timestamp": timestamp
+        }, 200)
+
+    except AzureError:
+        logging.exception("Batch validation failed")
+        return response({
+            "error": "Batch validation failed"
+        }, 500)
