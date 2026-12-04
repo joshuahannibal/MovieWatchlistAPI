@@ -3,11 +3,21 @@ import azure.functions as func
 import json
 import os
 import uuid
-from repository import movies
+import logging
+import hmac
 
-app = func.FunctionApp(http_auth_level=func.AuthLevel.ANONYMOUS)
+from azure.core.exceptions import AzureError, ResourceNotFoundError
+from repository import (
+    create_movie,
+    list_movies,
+    get_movie,
+    update_movie,
+    delete_movie
+)
 
-
+app = func.FunctionApp(
+    http_auth_level=func.AuthLevel.ANONYMOUS
+)
 
 
 def response(data, status=200):
@@ -18,117 +28,168 @@ def response(data, status=200):
     )
 
 
+def authorized(req):
+    expected_key = os.getenv("MOVIE_API_KEY")
+    supplied_key = req.headers.get("X-API-Key", "")
 
-def authenticated(req):
-    expected = os.environ.get("MOVIE_API_KEY")
-    supplied = req.headers.get("X-API-Key")
-    return bool(expected) and supplied == expected
+    return bool(expected_key) and hmac.compare_digest(
+        supplied_key.encode("utf-8"),
+        expected_key.encode("utf-8")
+    )
+
+
+def validate_data(data, creating=False):
+    if not isinstance(data, dict):
+        return "Request body must be a JSON object"
+
+    if creating and "title" not in data:
+        return "Movie title is required"
+
+    if "title" in data:
+        if (
+            not isinstance(data["title"], str)
+            or not data["title"].strip()
+        ):
+            return "Movie title cannot be empty"
+
+    for field in ["director", "genre"]:
+        if field in data and not isinstance(data[field], str):
+            return f"{field} must be a string"
+
+    if "year" in data:
+        if (
+            not isinstance(data["year"], int)
+            or isinstance(data["year"], bool)
+            or not 1888 <= data["year"] <= 2100
+        ):
+            return "Invalid release year"
+
+    if "watched" in data:
+        if not isinstance(data["watched"], bool):
+            return "Watched must be true or false"
+
+    if "rating" in data and data["rating"] is not None:
+        if (
+            isinstance(data["rating"], bool)
+            or not isinstance(data["rating"], (int, float))
+            or not 1 <= data["rating"] <= 10
+        ):
+            return "Rating must be between 1 and 10"
+
+    return None
 
 
 @app.route(route="movies", methods=["GET", "POST"])
 def movies_collection(req: func.HttpRequest) -> func.HttpResponse:
-    if not authenticated(req):
+
+    if not authorized(req):
+        logging.warning("Unauthorized movie collection request")
         return response({"error": "Unauthorized"}, 401)
 
-    if req.method == "GET":
-        return response(list(movies.values()))
-
     try:
-        data = req.get_json()
-    except ValueError:
-        return response({"error": "Invalid JSON"}, 400)
+        if req.method == "GET":
+            movies = list_movies()
+            logging.info("Retrieved %s movies", len(movies))
+            return response(movies, 200)
 
-    if not isinstance(data, dict):
-        return response({"error": "JSON object required"}, 400)
+        try:
+            data = req.get_json()
+        except ValueError:
+            return response({"error": "Invalid JSON"}, 400)
 
-    title = data.get("title")
-    if not isinstance(title, str) or not title.strip():
-        return response({"error": "Movie title is required"}, 400)
+        error = validate_data(data, creating=True)
 
-    year = data.get("year")
-    if (not isinstance(year, int) or isinstance(year, bool)
-            or year < 1888 or year > 2100):
-        return response({"error": "Valid release year is required"}, 400)
+        if error:
+            return response({"error": error}, 400)
 
-    watched = data.get("watched", False)
-    rating = data.get("rating")
+        movie = {
+            "id": str(uuid.uuid4()),
+            "title": data["title"].strip(),
+            "director": data.get("director", ""),
+            "genre": data.get("genre", ""),
+            "year": data.get("year"),
+            "watched": data.get("watched", False),
+            "rating": data.get("rating"),
+            "isClassic": False
+        }
 
-    if not isinstance(watched, bool):
-        return response({"error": "Watched must be true or false"}, 400)
+        create_movie(movie)
 
-    if rating is not None and (
-        isinstance(rating, bool)
-        or not isinstance(rating, (int, float))
-        or not 1 <= rating <= 10
-    ):
-        return response({"error": "Rating must be between 1 and 10"}, 400)
+        logging.info("Movie created: %s", movie["id"])
 
-    movie_id = str(uuid.uuid4())
+        return response(movie, 201)
 
-    movie = {
-        "id": movie_id,
-        "title": title.strip(),
-        "director": data.get("director", ""),
-        "genre": data.get("genre", ""),
-        "year": year,
-        "watched": watched,
-        "rating": rating
-    }
-
-    movies[movie_id] = movie
-    return response(movie, 201)
+    except AzureError:
+        logging.exception("Movie collection storage operation failed")
+        return response({"error": "Storage operation failed"}, 500)
 
 
-@app.route(route="movies/{movie_id}", methods=["PUT", "DELETE"])
+@app.route(
+    route="movies/{movie_id}",
+    methods=["PUT", "DELETE"]
+)
 def movie_item(req: func.HttpRequest) -> func.HttpResponse:
-    if not authenticated(req):
+
+    if not authorized(req):
+        logging.warning("Unauthorized movie item request")
         return response({"error": "Unauthorized"}, 401)
 
     movie_id = req.route_params.get("movie_id")
 
-    if movie_id not in movies:
+    try:
+        uuid.UUID(movie_id)
+    except (ValueError, TypeError, AttributeError):
         return response({"error": "Movie not found"}, 404)
 
-    if req.method == "DELETE":
-        deleted = movies.pop(movie_id)
-        return response({
-            "message": "Movie deleted",
-            "movie": deleted
-        })
-
     try:
-        data = req.get_json()
-    except ValueError:
-        return response({"error": "Invalid JSON"}, 400)
+        if req.method == "DELETE":
+            movie = delete_movie(movie_id)
 
-    if not isinstance(data, dict):
-        return response({"error": "JSON object required"}, 400)
+            if movie is None:
+                return response({"error": "Movie not found"}, 404)
 
-    if "title" in data and (
-        not isinstance(data["title"], str)
-        or not data["title"].strip()
-    ):
-        return response({"error": "Movie title cannot be empty"}, 400)
+            logging.info("Movie deleted: %s", movie_id)
 
-    if "year" in data and (
-        not isinstance(data["year"], int)
-        or isinstance(data["year"], bool)
-        or not 1888 <= data["year"] <= 2100
-    ):
-        return response({"error": "Invalid release year"}, 400)
+            return response({
+                "message": "Movie deleted",
+                "movie": movie
+            }, 200)
 
-    if "watched" in data and not isinstance(data["watched"], bool):
-        return response({"error": "Watched must be true or false"}, 400)
+        movie = get_movie(movie_id)
 
-    if "rating" in data and data["rating"] is not None and (
-        isinstance(data["rating"], bool)
-        or not isinstance(data["rating"], (int, float))
-        or not 1 <= data["rating"] <= 10
-    ):
-        return response({"error": "Rating must be between 1 and 10"}, 400)
+        if movie is None:
+            return response({"error": "Movie not found"}, 404)
 
-    for field in ["title", "director", "genre", "year", "watched", "rating"]:
-        if field in data:
-            movies[movie_id][field] = data[field]
+        try:
+            data = req.get_json()
+        except ValueError:
+            return response({"error": "Invalid JSON"}, 400)
 
-    return response(movies[movie_id])
+        error = validate_data(data)
+
+        if error:
+            return response({"error": error}, 400)
+
+        for field in [
+            "title",
+            "director",
+            "genre",
+            "year",
+            "watched",
+            "rating"
+        ]:
+            if field in data:
+                movie[field] = data[field]
+
+        update_movie(movie)
+
+        logging.info("Movie updated: %s", movie_id)
+
+        return response(movie, 200)
+
+    except ResourceNotFoundError:
+        return response({"error": "Movie not found"}, 404)
+
+    except AzureError:
+        logging.exception("Movie item storage operation failed")
+        return response({"error": "Storage operation failed"}, 500)
