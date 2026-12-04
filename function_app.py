@@ -19,6 +19,10 @@ from repository import (
     validate_movies
 )
 
+from functools import lru_cache
+from azure.identity import DefaultAzureCredential
+from azure.keyvault.secrets import SecretClient
+
 app = func.FunctionApp(
     http_auth_level=func.AuthLevel.ANONYMOUS
 )
@@ -32,14 +36,51 @@ def response(data, status=200):
     )
 
 
+
+@lru_cache(maxsize=1)
+def get_secret_client():
+    credential = DefaultAzureCredential(
+        managed_identity_client_id=os.environ[
+            "AzureWebJobsStorage__clientId"
+        ]
+    )
+
+    return SecretClient(
+        vault_url=os.environ["KEY_VAULT_URL"],
+        credential=credential
+    )
+
+
+def get_api_key():
+    # Local development
+    if os.getenv("MOVIE_STORAGE_CONNECTION") == "UseDevelopmentStorage=true":
+        return os.getenv("MOVIE_API_KEY")
+
+    # Azure deployment
+    secret_name = os.environ["KEY_VAULT_SECRET_NAME"]
+    secret = get_secret_client().get_secret(secret_name)
+
+    return secret.value
+
+
 def authorized(req):
-    expected_key = os.getenv("MOVIE_API_KEY")
     supplied_key = req.headers.get("X-API-Key", "")
 
-    return bool(expected_key) and hmac.compare_digest(
-        supplied_key.encode("utf-8"),
-        expected_key.encode("utf-8")
-    )
+    if not supplied_key:
+        return False
+
+    try:
+        expected_key = get_api_key()
+
+        return bool(expected_key) and hmac.compare_digest(
+            supplied_key.encode("utf-8"),
+            expected_key.encode("utf-8")
+        )
+
+    except (AzureError, KeyError):
+        logging.exception("API key retrieval failed")
+        return False
+
 
 
 def validate_data(data, creating=False):
