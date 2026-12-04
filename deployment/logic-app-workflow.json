@@ -1,0 +1,155 @@
+{
+    "definition": {
+        "$schema": "https://schema.management.azure.com/providers/Microsoft.Logic/schemas/2016-06-01/workflowdefinition.json#",
+        "contentVersion": "1.0.0.0",
+        "triggers": {
+            "Recurrence": {
+                "recurrence": {
+                    "interval": 1,
+                    "frequency": "Day",
+                    "timeZone": "Eastern Standard Time",
+                    "schedule": {
+                        "hours": [
+                            9
+                        ],
+                        "minutes": [
+                            0
+                        ]
+                    }
+                },
+                "evaluatedRecurrence": {
+                    "interval": 1,
+                    "frequency": "Day",
+                    "timeZone": "Eastern Standard Time",
+                    "schedule": {
+                        "hours": [
+                            9
+                        ],
+                        "minutes": [
+                            0
+                        ]
+                    }
+                },
+                "type": "Recurrence"
+            }
+        },
+        "actions": {
+            "Get_API_Key": {
+                "runAfter": {},
+                "type": "Http",
+                "inputs": {
+                    "uri": "https://josh-movie-watchlist-kv.vault.azure.net/secrets/movie-api-key?api-version=7.4",
+                    "method": "GET",
+                    "authentication": {
+                        "type": "ManagedServiceIdentity",
+                        "audience": "https://vault.azure.net"
+                    }
+                },
+                "runtimeConfiguration": {
+                    "contentTransfer": {
+                        "transferMode": "Chunked"
+                    },
+                    "secureData": {
+                        "properties": [
+                            "inputs",
+                            "outputs"
+                        ]
+                    }
+                }
+            },
+            "Validate_Movies": {
+                "runAfter": {
+                    "Get_API_Key": [
+                        "Succeeded"
+                    ]
+                },
+                "type": "Http",
+                "inputs": {
+                    "uri": "https://josh-movie-watchlist-api-f6b6ejeqfuckckcs.northcentralus-01.azurewebsites.net/api/movies/validate",
+                    "method": "PATCH",
+                    "headers": {
+                        "X-API-Key": "@{body('Get_API_Key')?['value']}"
+                    }
+                },
+                "runtimeConfiguration": {
+                    "contentTransfer": {
+                        "transferMode": "Chunked"
+                    },
+                    "secureData": {
+                        "properties": [
+                            "inputs"
+                        ]
+                    }
+                }
+            },
+            "Send_Success_Email": {
+                "runAfter": {
+                    "Validate_Movies": [
+                        "Succeeded"
+                    ]
+                },
+                "type": "ApiConnection",
+                "inputs": {
+                    "host": {
+                        "connection": {
+                            "name": "@parameters('$connections')['office365']['connectionId']"
+                        }
+                    },
+                    "method": "post",
+                    "body": {
+                        "To": "YOUR_EMAIL_ADDRESS",
+                        "Subject": "Movie Watchlist — Validation Successful",
+                        "Body": "<p class=\"editor-paragraph\">Movie Watchlist batch validation completed successfully.<br><br>Status: Success<br>Movies updated:@{body('Validate_Movies')?['updatedCount']}<br>Validation timestamp:@{body('Validate_Movies')?['timestamp']}<br>Workflow run ID:@{workflow()?['run']?['name']}<br><br>The automated validation process completed successfully.</p>",
+                        "Importance": "Normal"
+                    },
+                    "path": "/v2/Mail"
+                }
+            },
+            "Send_Failure_Email": {
+                "runAfter": {
+                    "Validate_Movies": [
+                        "TimedOut",
+                        "Skipped",
+                        "Failed"
+                    ]
+                },
+                "type": "ApiConnection",
+                "inputs": {
+                    "host": {
+                        "connection": {
+                            "name": "@parameters('$connections')['office365']['connectionId']"
+                        }
+                    },
+                    "method": "post",
+                    "body": {
+                        "To": "YOUR_EMAIL_ADDRESS",
+                        "Subject": "Movie Watchlist — Validation Failed",
+                        "Body": "<p class=\"editor-paragraph\">Movie Watchlist batch validation did not complete successfully.<br><br>Status: Failure<br>Validation action status:@{actions('Validate_Movies')?['status']}<br>HTTP status code:@{coalesce(outputs('Validate_Movies')?['statusCode'], 'Unavailable')}<br>Timestamp:@{utcNow()}<br>Workflow run ID:@{workflow()?['run']?['name']}<br><br>Please review the Azure Logic App run history to investigate the failure.</p>",
+                        "Importance": "High"
+                    },
+                    "path": "/v2/Mail"
+                }
+            }
+        },
+        "outputs": {},
+        "parameters": {
+            "$connections": {
+                "type": "Object",
+                "defaultValue": {}
+            }
+        }
+    },
+    "parameters": {
+        "$connections": {
+            "type": "Object",
+            "value": {
+                "office365": {
+                    "id": "/subscriptions/268ec2d7-3cfe-4e4f-bd8e-759a9f91ec1d/providers/Microsoft.Web/locations/northcentralus/managedApis/office365",
+                    "connectionId": "/subscriptions/268ec2d7-3cfe-4e4f-bd8e-759a9f91ec1d/resourceGroups/joshmoviewatchlistapi2/providers/Microsoft.Web/connections/office365",
+                    "connectionName": "office365",
+                    "connectionProperties": {}
+                }
+            }
+        }
+    }
+}
