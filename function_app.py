@@ -5,6 +5,7 @@ import os
 import uuid
 import logging
 import hmac
+from azure.monitor.opentelemetry import configure_azure_monitor
 
 from datetime import datetime, timezone
 
@@ -22,6 +23,19 @@ from repository import (
 from functools import lru_cache
 from azure.identity import DefaultAzureCredential
 from azure.keyvault.secrets import SecretClient
+
+# Configure Application Insights telemetry in Azure
+telemetry_logger = logging.getLogger("movie_watchlist.telemetry")
+telemetry_logger.setLevel(logging.INFO)
+
+if os.getenv("APPLICATIONINSIGHTS_CONNECTION_STRING"):
+    configure_azure_monitor(
+        logger_name="movie_watchlist.telemetry",
+        instrumentation_options={
+            "azure_sdk": {"enabled": True},
+            "requests": {"enabled": True}
+        }
+    )
 
 app = func.FunctionApp(
     http_auth_level=func.AuthLevel.ANONYMOUS
@@ -261,6 +275,18 @@ def movies_validate(req: func.HttpRequest) -> func.HttpResponse:
             "Batch validation completed. Updated %s movies",
             updated_count
         )
+
+
+        telemetry_logger.info(
+            "ValidationTriggered",
+            extra={
+                "microsoft.custom_event.name": "ValidationTriggered",
+                "updatedCount": updated_count,
+                "validationTimestamp": timestamp,
+                "status": "Success"
+            }
+        )
+
 
         return response({
             "updatedCount": updated_count,
